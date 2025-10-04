@@ -1,0 +1,93 @@
+[package]
+name = "prism-engine"
+version = "0.1.0"
+edition = "2021"
+authors = ["Prism Engine Team"]
+description = "A modern, cross-platform game engine written in Rust"
+license = "MIT OR Apache-2.0"
+keywords = ["game-engine", "gamedev", "rust", "wgpu", "bevy"]
+categories = ["game-development", "rendering", "multimedia"]
+repository = "https://github.com/your-org/prism-engine"
+
+[lib]
+name = "prism"
+path = "src/lib.rs"
+
+[[bin]]
+name = "prism-demo-2d"
+path = "src/main.rs"
+
+[dependencies]
+# Core dependencies
+wgpu = "0.19"
+winit = "0.29"
+bevy = { version = "0.12", default-features = false }
+bytemuck = { version = "1.14", features = ["derive"] }
+cgmath = "0.18"
+image = "0.24"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+ron = "0.8"
+anyhow = "1.0"
+thiserror = "1.0"
+
+# Physics
+rapier3d = "0.17"
+rapier2d = "0.17"
+
+# Audio
+rodio = { version = "0.17", features = ["symphonia-mp3", "symphonia-wav", "symphonia-flac"] }
+
+# Async runtime
+tokio = { version = "1.35", features = ["full"] }
+futures = "0.3"
+
+# Logging
+log = "0.4"
+env_logger = "0.10"
+
+# Utilities
+uuid = { version = "1.6", features = ["v4"] }
+parking_lot = "0.12"
+
+# Development dependencies
+[dev-dependencies]
+tempfile = "3.8"
+
+# Build dependencies
+[build-dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+git-version = "0.3"
+
+[features]
+default = ["bevy/bevy_winit", "bevy/bevy_gltf", "bevy/png"]
+bevy_x11 = ["bevy/x11"]
+bevy_wayland = ["bevy/wayland"]
+
+[profile.dev]
+opt-level = 0
+debug = true
+panic = "abort"
+
+[profile.release]
+opt-level = 3
+debug = false
+panic = "abort"
+lto = true
+codegen-units = 1
+
+[profile.bench]
+opt-level = 3
+debug = false
+lto = true
+
+# Platform-specific dependencies
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.52", features = ["Win32_System_Threading", "Win32_Graphics_Direct3D12"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+cocoa-foundation = "0.1"
+metal = "0.24"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+xcb = { version = "1.3", features = ["thread"] }
