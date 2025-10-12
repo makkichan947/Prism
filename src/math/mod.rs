@@ -6,12 +6,14 @@ pub mod vector;
 pub mod matrix;
 pub mod quaternion;
 pub mod utils;
+pub mod algorithms;
 
 // 重新导出常用类型
 pub use vector::{Vec2, Vec3, Vec4};
 pub use matrix::Mat4;
 pub use quaternion::Quat;
 pub use utils::*;
+pub use algorithms::{NoiseGenerator, PerlinNoise, SimplexNoise, Pathfinding, GeometryAlgorithms, InterpolationAlgorithms, RandomAlgorithms, HeuristicType, PathResult, Polygon, Triangle, BoundingBox, Circle, LineSegment};
 
 /// 浮点数比较的容差
 pub const EPSILON: f32 = 1e-6;

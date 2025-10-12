@@ -1,963 +1,876 @@
 //! 算法库模块
 //!
-//! 提供游戏开发中常用的数学算法和生成算法
+//! 提供游戏开发中常用的算法，包括噪声生成、路径查找、几何计算等
 
-use super::{Vec2, Vec3, Vec4, Mat4, Quat, EPSILON};
-use std::collections::{HashMap, HashSet, VecDeque};
+use crate::math::{Vec2, Vec3, Vec4, Mat4};
+use std::collections::{HashMap, HashSet, BinaryHeap};
 
-/// 随机数生成器
-pub mod random {
-    use super::*;
-
-    /// 伪随机数生成器状态
-    pub struct Random {
-        seed: u64,
-    }
-
-    impl Random {
-        /// 创建新的随机数生成器
-        pub fn new(seed: u64) -> Self {
-            Self { seed }
-        }
-
-        /// 生成下一个随机数
-        fn next(&mut self) -> u64 {
-            self.seed = self.seed.wrapping_mul(1103515245).wrapping_add(12345);
-            self.seed
-        }
-
-        /// 生成0.0到1.0之间的浮点数
-        pub fn next_f32(&mut self) -> f32 {
-            const SCALE: f64 = 1.0 / (u64::MAX as f64 + 1.0);
-            (self.next() as f64 * SCALE) as f32
-        }
-
-        /// 生成指定范围内的浮点数
-        pub fn range_f32(&mut self, min: f32, max: f32) -> f32 {
-            min + (max - min) * self.next_f32()
-        }
-
-        /// 生成随机整数
-        pub fn next_u32(&mut self) -> u32 {
-            self.next() as u32
-        }
-
-        /// 生成指定范围内的整数
-        pub fn range_u32(&mut self, min: u32, max: u32) -> u32 {
-            min + (self.next_u32() % (max - min + 1))
-        }
-
-        /// 生成随机向量
-        pub fn random_vec2(&mut self) -> Vec2 {
-            Vec2::new(self.next_f32(), self.next_f32())
-        }
-
-        /// 生成单位圆内的随机点
-        pub fn random_in_unit_circle(&mut self) -> Vec2 {
-            let angle = self.next_f32() * std::f32::consts::TAU;
-            let radius = self.next_f32().sqrt();
-            Vec2::new(angle.cos() * radius, angle.sin() * radius)
-        }
-
-        /// 生成单位球内的随机点
-        pub fn random_in_unit_sphere(&mut self) -> Vec3 {
-            loop {
-                let v = Vec3::new(
-                    self.range_f32(-1.0, 1.0),
-                    self.range_f32(-1.0, 1.0),
-                    self.range_f32(-1.0, 1.0),
-                );
-                if v.length_squared() <= 1.0 {
-                    return v;
-                }
-            }
-        }
-
-        /// 生成球面上的随机点
-        pub fn random_on_unit_sphere(&mut self) -> Vec3 {
-            let phi = self.range_f32(0.0, std::f32::consts::TAU);
-            let theta = (2.0 * self.next_f32() - 1.0).acos();
-
-            Vec3::new(
-                phi.sin() * theta.sin(),
-                theta.cos(),
-                phi.cos() * theta.sin(),
-            )
-        }
-
-        /// 生成随机四元数
-        pub fn random_quaternion(&mut self) -> Quat {
-            let u = self.next_f32();
-            let v = self.next_f32();
-            let w = self.next_f32();
-
-            let r1 = (2.0 * u - 1.0).sqrt();
-            let r2 = (2.0 * v - 1.0).sqrt();
-            let r3 = (2.0 * w - 1.0).sqrt();
-
-            Quat::new(
-                (phi.sin() * r1),
-                (phi.cos() * r1),
-                (2.0 * v - 1.0) * r2,
-                (2.0 * w - 1.0) * r3,
-            )
-        }
-
-        /// 生成随机布尔值
-        pub fn random_bool(&mut self, probability: f32) -> bool {
-            self.next_f32() < probability
-        }
-
-        /// 从列表中随机选择元素
-        pub fn choose<T>(&mut self, items: &[T]) -> Option<&T> {
-            if items.is_empty() {
-                None
-            } else {
-                let index = self.range_u32(0, items.len() as u32 - 1) as usize;
-                Some(&items[index])
-            }
-        }
-
-        /// 打乱向量顺序
-        pub fn shuffle<T>(&mut self, items: &mut [T]) {
-            for i in (1..items.len()).rev() {
-                let j = self.range_u32(0, i as u32) as usize;
-                items.swap(i, j);
-            }
-        }
-    }
-
-    impl Default for Random {
-        fn default() -> Self {
-            use std::time::{SystemTime, UNIX_EPOCH};
-            let seed = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_secs();
-            Self::new(seed)
-        }
-    }
+/// 噪声生成器
+pub struct NoiseGenerator {
+    /// 种子
+    seed: u32,
+    /// 八度数
+    octaves: u32,
+    /// 持久度
+    persistence: f32,
+    /// 频率缩放
+    scale: f32,
 }
 
-/// 噪声生成算法
-pub mod noise {
-    use super::*;
-
-    /// Perlin噪声生成器
-    pub struct PerlinNoise {
-        permutations: [usize; 512],
-        gradients: Vec<Vec3>,
-    }
-
-    impl PerlinNoise {
-        /// 创建新的Perlin噪声生成器
-        pub fn new(seed: u64) -> Self {
-            let mut random = random::Random::new(seed);
-
-            // 生成置换表
-            let mut permutations = [0; 512];
-            for i in 0..256 {
-                permutations[i] = i;
-                permutations[i + 256] = i;
-            }
-            random.shuffle(&mut permutations[0..256]);
-
-            // 生成梯度向量
-            let mut gradients = Vec::new();
-            for _ in 0..256 {
-                let theta = random.range_f32(0.0, std::f32::consts::TAU);
-                gradients.push(Vec3::new(theta.cos(), theta.sin(), 0.0));
-            }
-
-            Self {
-                permutations,
-                gradients,
-            }
-        }
-
-        /// 生成1D Perlin噪声
-        pub fn noise1d(&self, x: f32) -> f32 {
-            let x0 = x.floor() as i32;
-            let x1 = x0 + 1;
-
-            let t = x - x0 as f32;
-            let u = fade(t);
-
-            let p0 = self.permutations[(x0 & 255) as usize];
-            let p1 = self.permutations[(x1 & 255) as usize];
-
-            let g0 = self.gradients[p0 & 255];
-            let g1 = self.gradients[p1 & 255];
-
-            let n0 = g0.x * (x - x0 as f32);
-            let n1 = g1.x * (x - x1 as f32);
-
-            lerp(n0, n1, u)
-        }
-
-        /// 生成2D Perlin噪声
-        pub fn noise2d(&self, x: f32, y: f32) -> f32 {
-            let x0 = x.floor() as i32;
-            let y0 = y.floor() as i32;
-            let x1 = x0 + 1;
-            let y1 = y0 + 1;
-
-            let tx = x - x0 as f32;
-            let ty = y - y0 as f32;
-            let u = fade(tx);
-            let v = fade(ty);
-
-            let p00 = self.permutations[(x0 & 255) as usize];
-            let p01 = self.permutations[(x1 & 255) as usize];
-            let p10 = self.permutations[((x0 & 255) + (y0 & 255)) as usize];
-            let p11 = self.permutations[((x1 & 255) + (y1 & 255)) as usize];
-
-            let g00 = self.gradients[p00 & 255];
-            let g01 = self.gradients[p01 & 255];
-            let g10 = self.gradients[p10 & 255];
-            let g11 = self.gradients[p11 & 255];
-
-            let n00 = g00.dot(Vec3::new(tx, ty, 0.0));
-            let n01 = g01.dot(Vec3::new(tx - 1.0, ty, 0.0));
-            let n10 = g10.dot(Vec3::new(tx, ty - 1.0, 0.0));
-            let n11 = g11.dot(Vec3::new(tx - 1.0, ty - 1.0, 0.0));
-
-            let nx0 = lerp(n00, n01, u);
-            let nx1 = lerp(n10, n11, u);
-
-            lerp(nx0, nx1, v)
-        }
-
-        /// 生成3D Perlin噪声
-        pub fn noise3d(&self, x: f32, y: f32, z: f32) -> f32 {
-            let x0 = x.floor() as i32;
-            let y0 = y.floor() as i32;
-            let z0 = z.floor() as i32;
-            let x1 = x0 + 1;
-            let y1 = y0 + 1;
-            let z1 = z0 + 1;
-
-            let tx = x - x0 as f32;
-            let ty = y - y0 as f32;
-            let tz = z - z0 as f32;
-            let u = fade(tx);
-            let v = fade(ty);
-            let w = fade(tz);
-
-            let p000 = self.permutations[(x0 & 255) as usize];
-            let p001 = self.permutations[(x1 & 255) as usize];
-            let p010 = self.permutations[((x0 & 255) + (y0 & 255)) as usize];
-            let p011 = self.permutations[((x1 & 255) + (y1 & 255)) as usize];
-            let p100 = self.permutations[((x0 & 255) + (z0 & 255)) as usize];
-            let p101 = self.permutations[((x1 & 255) + (z1 & 255)) as usize];
-            let p110 = self.permutations[((x0 & 255) + (y0 & 255) + (z0 & 255)) as usize];
-            let p111 = self.permutations[((x1 & 255) + (y1 & 255) + (z1 & 255)) as usize];
-
-            let g000 = self.gradients[p000 & 255];
-            let g001 = self.gradients[p001 & 255];
-            let g010 = self.gradients[p010 & 255];
-            let g011 = self.gradients[p011 & 255];
-            let g100 = self.gradients[p100 & 255];
-            let g101 = self.gradients[p101 & 255];
-            let g110 = self.gradients[p110 & 255];
-            let g111 = self.gradients[p111 & 255];
-
-            let n000 = g000.dot(Vec3::new(tx, ty, tz));
-            let n001 = g001.dot(Vec3::new(tx - 1.0, ty, tz));
-            let n010 = g010.dot(Vec3::new(tx, ty - 1.0, tz));
-            let n011 = g011.dot(Vec3::new(tx - 1.0, ty - 1.0, tz));
-            let n100 = g100.dot(Vec3::new(tx, ty, tz - 1.0));
-            let n101 = g101.dot(Vec3::new(tx - 1.0, ty, tz - 1.0));
-            let n110 = g110.dot(Vec3::new(tx, ty - 1.0, tz - 1.0));
-            let n111 = g111.dot(Vec3::new(tx - 1.0, ty - 1.0, tz - 1.0));
-
-            let nx00 = lerp(n000, n001, u);
-            let nx01 = lerp(n010, n011, u);
-            let nx10 = lerp(n100, n101, u);
-            let nx11 = lerp(n110, n111, u);
-
-            let nxy0 = lerp(nx00, nx01, v);
-            let nxy1 = lerp(nx10, nx11, v);
-
-            lerp(nxy0, nxy1, w)
-        }
-
-        /// 生成分形噪声（多个八度叠加）
-        pub fn fractal_noise2d(&self, x: f32, y: f32, octaves: usize, persistence: f32) -> f32 {
-            let mut value = 0.0;
-            let mut amplitude = 1.0;
-            let mut frequency = 1.0;
-            let mut max_value = 0.0;
-
-            for _ in 0..octaves {
-                value += self.noise2d(x * frequency, y * frequency) * amplitude;
-                max_value += amplitude;
-                amplitude *= persistence;
-                frequency *= 2.0;
-            }
-
-            value / max_value
-        }
-
-        /// 生成湍流噪声
-        pub fn turbulence2d(&self, x: f32, y: f32, octaves: usize) -> f32 {
-            let mut value = 0.0;
-            let mut frequency = 1.0;
-
-            for _ in 0..octaves {
-                value += self.noise2d(x * frequency, y * frequency).abs() / frequency;
-                frequency *= 2.0;
-            }
-
-            value
-        }
-    }
-
-    /// 淡化函数（平滑插值）
-    fn fade(t: f32) -> f32 {
-        t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
-    }
-
-    impl Default for PerlinNoise {
-        fn default() -> Self {
-            Self::new(0)
-        }
-    }
-
-    /// Simplex噪声生成器
-    pub struct SimplexNoise {
-        perm: [usize; 512],
-        perm_mod12: [usize; 512],
-    }
-
-    impl SimplexNoise {
-        /// 创建新的Simplex噪声生成器
-        pub fn new(seed: u64) -> Self {
-            let mut random = random::Random::new(seed);
-            let mut perm = [0; 512];
-
-            for i in 0..256 {
-                perm[i] = i;
-                perm[i + 256] = i;
-            }
-
-            random.shuffle(&mut perm[0..256]);
-
-            let mut perm_mod12 = [0; 512];
-            for i in 0..512 {
-                perm_mod12[i] = perm[i] % 12;
-            }
-
-            Self { perm, perm_mod12 }
-        }
-
-        /// 生成2D Simplex噪声
-        pub fn noise2d(&self, x: f32, y: f32) -> f32 {
-            const F2: f32 = 0.5 * (std::f32::consts::SQRT_3 - 1.0);
-            const G2: f32 = (3.0 - std::f32::consts::SQRT_3) / 6.0;
-
-            let s = (x + y) * F2;
-            let i = (x + s).floor() as i32;
-            let j = (y + s).floor() as i32;
-
-            let t = (i + j) as f32 * G2;
-            let x0 = i as f32 - t;
-            let y0 = j as f32 - t;
-            let x0 = x - x0;
-            let y0 = y - y0;
-
-            let i1 = if x0 > y0 { 1 } else { 0 };
-            let j1 = if x0 > y0 { 0 } else { 1 };
-
-            let x1 = x0 - i1 as f32 + G2;
-            let y1 = y0 - j1 as f32 + G2;
-            let x2 = x0 - 1.0 + 2.0 * G2;
-            let y2 = y0 - 1.0 + 2.0 * G2;
-
-            let ii = i & 255;
-            let jj = j & 255;
-            let gi0 = self.perm_mod12[ii + self.perm[jj] as usize];
-            let gi1 = self.perm_mod12[ii + i1 + self.perm[jj + j1] as usize];
-            let gi2 = self.perm_mod12[ii + 1 + self.perm[jj + 1] as usize];
-
-            let mut n0 = 0.0;
-            let mut n1 = 0.0;
-            let mut n2 = 0.0;
-
-            let t0 = 0.5 - x0 * x0 - y0 * y0;
-            if t0 >= 0.0 {
-                let t0 = t0 * t0;
-                n0 = t0 * t0 * dot2d(gi0, x0, y0);
-            }
-
-            let t1 = 0.5 - x1 * x1 - y1 * y1;
-            if t1 >= 0.0 {
-                let t1 = t1 * t1;
-                n1 = t1 * t1 * dot2d(gi1, x1, y1);
-            }
-
-            let t2 = 0.5 - x2 * x2 - y2 * y2;
-            if t2 >= 0.0 {
-                let t2 = t2 * t2;
-                n2 = t2 * t2 * dot2d(gi2, x2, y2);
-            }
-
-            70.0 * (n0 + n1 + n2)
-        }
-
-        /// 生成3D Simplex噪声
-        pub fn noise3d(&self, x: f32, y: f32, z: f32) -> f32 {
-            const F3: f32 = 1.0 / 3.0;
-            const G3: f32 = 1.0 / 6.0;
-
-            let s = (x + y + z) * F3;
-            let i = (x + s).floor() as i32;
-            let j = (y + s).floor() as i32;
-            let k = (z + s).floor() as i32;
-
-            let t = (i + j + k) as f32 * G3;
-            let x0 = i as f32 - t;
-            let y0 = j as f32 - t;
-            let z0 = k as f32 - t;
-            let x0 = x - x0;
-            let y0 = y - y0;
-            let z0 = z - z0;
-
-            let i1 = if x0 >= y0 {
-                if y0 >= z0 { 1 } else if x0 >= z0 { 1 } else { 0 }
-            } else {
-                if y0 < z0 { 2 } else if x0 < z0 { 2 } else { 0 }
-            };
-
-            let j1 = if y0 >= z0 {
-                if x0 >= y0 { 1 } else if x0 >= z0 { 1 } else { 0 }
-            } else {
-                if y0 < z0 { 2 } else if x0 < z0 { 2 } else { 0 }
-            };
-
-            let k1 = if z0 >= x0 {
-                if y0 >= z0 { 1 } else if x0 >= y0 { 1 } else { 0 }
-            } else {
-                if z0 < y0 { 2 } else if x0 < y0 { 2 } else { 0 }
-            };
-
-            let x1 = x0 - i1 as f32 + G3;
-            let y1 = y0 - j1 as f32 + G3;
-            let z1 = z0 - k1 as f32 + G3;
-            let x2 = x0 - 1.0 + 2.0 * G3;
-            let y2 = y0 - 1.0 + 2.0 * G3;
-            let z2 = z0 - 1.0 + 2.0 * G3;
-            let x3 = x0 - 1.0 + 3.0 * G3;
-            let y3 = y0 - 1.0 + 3.0 * G3;
-            let z3 = z0 - 1.0 + 3.0 * G3;
-
-            // 计算梯度贡献
-            let n0 = calculate_gradient_contribution(gi0, x0, y0, z0);
-            let n1 = calculate_gradient_contribution(gi1, x1, y1, z1);
-            let n2 = calculate_gradient_contribution(gi2, x2, y2, z2);
-            let n3 = calculate_gradient_contribution(gi3, x3, y3, z3);
-
-            32.0 * (n0 + n1 + n2 + n3)
-        }
-    }
-
-    /// 计算2D梯度点积
-    fn dot2d(grad: usize, x: f32, y: f32) -> f32 {
-        match grad {
-            0 => x + y,
-            1 => -x + y,
-            2 => x - y,
-            3 => -x - y,
-            4 => x,
-            5 => -x,
-            6 => y,
-            7 => -y,
-            8 => 0.0,
-            9 => -x,
-            10 => -y,
-            _ => 0.0,
-        }
-    }
-
-    /// 计算梯度贡献（用于3D Simplex噪声）
-    fn calculate_gradient_contribution(grad: usize, x: f32, y: f32, z: f32) -> f32 {
-        let t = 0.5 - x * x - y * y - z * z;
-        if t < 0.0 {
-            0.0
-        } else {
-            let t = t * t;
-            t * t * dot3d(grad, x, y, z)
-        }
-    }
-
-    /// 计算3D梯度点积
-    fn dot3d(grad: usize, x: f32, y: f32, z: f32) -> f32 {
-        match grad {
-            0 => x + y,
-            1 => -x + y,
-            2 => x - y,
-            3 => -x - y,
-            4 => x + z,
-            5 => -x + z,
-            6 => x - z,
-            7 => -x - z,
-            8 => y + z,
-            9 => -y + z,
-            10 => y - z,
-            11 => -y - z,
-            _ => 0.0,
-        }
-    }
-
-    impl Default for SimplexNoise {
-        fn default() -> Self {
-            Self::new(0)
-        }
-    }
+/// Perlin噪声实现
+pub struct PerlinNoise {
+    /// 置换表
+    permutation: Vec<usize>,
+    /// 梯度向量
+    gradients: Vec<Vec3>,
+}
+
+/// Simplex噪声实现
+pub struct SimplexNoise {
+    /// 置换表
+    permutation: Vec<usize>,
 }
 
 /// 路径查找算法
-pub mod pathfinding {
-    use super::*;
+pub struct Pathfinding {
+    /// 启发函数类型
+    heuristic: HeuristicType,
+}
 
-    /// A*路径查找算法
-    pub struct AStar {
-        open_set: VecDeque<(usize, usize)>,
-        closed_set: HashSet<(usize, usize)>,
-        came_from: HashMap<(usize, usize), (usize, usize)>,
-        g_score: HashMap<(usize, usize), f32>,
-        f_score: HashMap<(usize, usize), f32>,
-    }
-
-    impl AStar {
-        pub fn new() -> Self {
-            Self {
-                open_set: VecDeque::new(),
-                closed_set: HashSet::new(),
-                came_from: HashMap::new(),
-                g_score: HashMap::new(),
-                f_score: HashMap::new(),
-            }
-        }
-
-        /// 查找路径
-        pub fn find_path<F>(
-            &mut self,
-            start: (usize, usize),
-            goal: (usize, usize),
-            is_walkable: F,
-            heuristic: fn((usize, usize), (usize, usize)) -> f32,
-        ) -> Option<Vec<(usize, usize)>>
-        where
-            F: Fn((usize, usize)) -> bool,
-        {
-            self.clear();
-
-            if !is_walkable(start) || !is_walkable(goal) {
-                return None;
-            }
-
-            self.open_set.push_back(start);
-            self.g_score.insert(start, 0.0);
-            self.f_score.insert(start, heuristic(start, goal));
-
-            while let Some(current) = self.open_set.pop_front() {
-                if current == goal {
-                    return Some(self.reconstruct_path(current));
-                }
-
-                self.closed_set.insert(current);
-
-                // 检查邻居节点
-                for neighbor in self.get_neighbors(current) {
-                    if self.closed_set.contains(&neighbor) || !is_walkable(neighbor) {
-                        continue;
-                    }
-
-                    let tentative_g_score = self.g_score[&current] + 1.0;
-
-                    if !self.open_set.contains(&neighbor) {
-                        self.open_set.push_back(neighbor);
-                    } else if tentative_g_score >= *self.g_score.get(&neighbor).unwrap_or(&f32::INFINITY) {
-                        continue;
-                    }
-
-                    self.came_from.insert(neighbor, current);
-                    self.g_score.insert(neighbor, tentative_g_score);
-                    self.f_score.insert(neighbor, tentative_g_score + heuristic(neighbor, goal));
-                }
-
-                // 保持开放集合按f_score排序
-                self.open_set.make_contiguous();
-                self.open_set.sort_by(|a, b| {
-                    self.f_score.get(a).unwrap_or(&f32::INFINITY)
-                        .partial_cmp(self.f_score.get(b).unwrap_or(&f32::INFINITY))
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                });
-            }
-
-            None
-        }
-
-        /// 获取邻居节点
-        fn get_neighbors(&self, pos: (usize, usize)) -> Vec<(usize, usize)> {
-            let (x, y) = pos;
-            vec![
-                (x + 1, y),
-                (x, y + 1),
-                (x.saturating_sub(1), y),
-                (x, y.saturating_sub(1)),
-                (x + 1, y + 1),
-                (x + 1, y.saturating_sub(1)),
-                (x.saturating_sub(1), y + 1),
-                (x.saturating_sub(1), y.saturating_sub(1)),
-            ]
-        }
-
-        /// 重建路径
-        fn reconstruct_path(&self, current: (usize, usize)) -> Vec<(usize, usize)> {
-            let mut path = vec![current];
-            let mut current = current;
-
-            while let Some(&prev) = self.came_from.get(&current) {
-                path.push(prev);
-                current = prev;
-            }
-
-            path.reverse();
-            path
-        }
-
-        /// 清空搜索状态
-        fn clear(&mut self) {
-            self.open_set.clear();
-            self.closed_set.clear();
-            self.came_from.clear();
-            self.g_score.clear();
-            self.f_score.clear();
-        }
-    }
-
-    /// 曼哈顿距离启发函数
-    pub fn manhattan_heuristic(a: (usize, usize), b: (usize, usize)) -> f32 {
-        let dx = (a.0 as f32 - b.0 as f32).abs();
-        let dy = (a.1 as f32 - b.1 as f32).abs();
-        dx + dy
-    }
-
-    /// 欧几里得距离启发函数
-    pub fn euclidean_heuristic(a: (usize, usize), b: (usize, usize)) -> f32 {
-        let dx = a.0 as f32 - b.0 as f32;
-        let dy = a.1 as f32 - b.1 as f32;
-        (dx * dx + dy * dy).sqrt()
-    }
-
-    /// 对角距离启发函数
-    pub fn diagonal_heuristic(a: (usize, usize), b: (usize, usize)) -> f32 {
-        let dx = (a.0 as f32 - b.0 as f32).abs();
-        let dy = (a.1 as f32 - b.1 as f32).abs();
-        (dx + dy) + (std::f32::consts::SQRT_2 - 2.0) * dx.min(dy)
-    }
+/// 启发函数类型
+#[derive(Debug, Clone)]
+pub enum HeuristicType {
+    /// 曼哈顿距离
+    Manhattan,
+    /// 欧几里得距离
+    Euclidean,
+    /// 切比雪夫距离
+    Chebyshev,
+    /// 对角距离
+    Diagonal,
 }
 
 /// 几何算法
-pub mod geometry {
-    use super::*;
+pub struct GeometryAlgorithms;
 
+/// 插值算法
+pub struct InterpolationAlgorithms;
+
+/// 随机算法
+pub struct RandomAlgorithms;
+
+/// 路径节点
+#[derive(Debug, Clone, PartialEq)]
+pub struct PathNode {
+    /// 位置
+    pub position: Vec2,
+    /// G成本（从起点到当前节点的成本）
+    pub g_cost: f32,
+    /// H成本（从当前节点到终点的启发成本）
+    pub h_cost: f32,
+    /// F成本（G + H）
+    pub f_cost: f32,
+    /// 父节点索引
+    pub parent: Option<usize>,
+}
+
+/// 路径结果
+#[derive(Debug, Clone)]
+pub struct PathResult {
+    /// 路径点列表
+    pub points: Vec<Vec2>,
+    /// 路径长度
+    pub length: f32,
+    /// 是否找到路径
+    pub found: bool,
+    /// 搜索的节点数量
+    pub nodes_searched: usize,
+}
+
+/// 多边形
+#[derive(Debug, Clone)]
+pub struct Polygon {
+    /// 顶点列表
+    pub vertices: Vec<Vec2>,
+    /// 是否闭合
+    pub closed: bool,
+}
+
+/// 三角形
+#[derive(Debug, Clone)]
+pub struct Triangle {
+    /// 三个顶点
+    pub vertices: [Vec2; 3],
+}
+
+/// 包围盒
+#[derive(Debug, Clone)]
+pub struct BoundingBox {
+    /// 最小点
+    pub min: Vec2,
+    /// 最大点
+    pub max: Vec2,
+}
+
+/// 圆形
+#[derive(Debug, Clone)]
+pub struct Circle {
+    /// 中心点
+    pub center: Vec2,
+    /// 半径
+    pub radius: f32,
+}
+
+/// 线段
+#[derive(Debug, Clone)]
+pub struct LineSegment {
+    /// 起点
+    pub start: Vec2,
+    /// 终点
+    pub end: Vec2,
+}
+
+impl NoiseGenerator {
+    /// 创建新的噪声生成器
+    pub fn new(seed: u32) -> Self {
+        Self {
+            seed,
+            octaves: 4,
+            persistence: 0.5,
+            scale: 0.1,
+        }
+    }
+
+    /// 设置八度数
+    pub fn set_octaves(&mut self, octaves: u32) {
+        self.octaves = octaves;
+    }
+
+    /// 设置持久度
+    pub fn set_persistence(&mut self, persistence: f32) {
+        self.persistence = persistence.clamp(0.0, 1.0);
+    }
+
+    /// 设置缩放
+    pub fn set_scale(&mut self, scale: f32) {
+        self.scale = scale.max(0.001);
+    }
+
+    /// 生成2D Perlin噪声
+    pub fn perlin_noise_2d(&self, x: f32, y: f32) -> f32 {
+        let mut noise = 0.0;
+        let mut amplitude = 1.0;
+        let mut frequency = self.scale;
+        let mut max_value = 0.0;
+
+        for _ in 0..self.octaves {
+            noise += self.perlin_2d(x * frequency, y * frequency) * amplitude;
+            max_value += amplitude;
+            amplitude *= self.persistence;
+            frequency *= 2.0;
+        }
+
+        noise / max_value
+    }
+
+    /// 生成3D Perlin噪声
+    pub fn perlin_noise_3d(&self, x: f32, y: f32, z: f32) -> f32 {
+        let mut noise = 0.0;
+        let mut amplitude = 1.0;
+        let mut frequency = self.scale;
+        let mut max_value = 0.0;
+
+        for _ in 0..self.octaves {
+            noise += self.perlin_3d(x * frequency, y * frequency, z * frequency) * amplitude;
+            max_value += amplitude;
+            amplitude *= self.persistence;
+            frequency *= 2.0;
+        }
+
+        noise / max_value
+    }
+
+    /// 基础Perlin噪声2D
+    fn perlin_2d(&self, x: f32, y: f32) -> f32 {
+        let x0 = x.floor() as i32;
+        let y0 = y.floor() as i32;
+        let x1 = x0 + 1;
+        let y1 = y0 + 1;
+
+        let xs = self.interpolate(x - x0 as f32);
+        let ys = self.interpolate(y - y0 as f32);
+
+        let n0 = self.dot_grid_gradient_2d(x0, y0, x, y);
+        let n1 = self.dot_grid_gradient_2d(x1, y0, x, y);
+        let ix0 = self.lerp(n0, n1, xs);
+
+        let n0 = self.dot_grid_gradient_2d(x0, y1, x, y);
+        let n1 = self.dot_grid_gradient_2d(x1, y1, x, y);
+        let ix1 = self.lerp(n0, n1, xs);
+
+        self.lerp(ix0, ix1, ys)
+    }
+
+    /// 基础Perlin噪声3D
+    fn perlin_3d(&self, x: f32, y: f32, z: f32) -> f32 {
+        let x0 = x.floor() as i32;
+        let y0 = y.floor() as i32;
+        let z0 = z.floor() as i32;
+        let x1 = x0 + 1;
+        let y1 = y0 + 1;
+        let z1 = z0 + 1;
+
+        let xs = self.interpolate(x - x0 as f32);
+        let ys = self.interpolate(y - y0 as f32);
+        let zs = self.interpolate(z - z0 as f32);
+
+        // 三线性插值
+        let n000 = self.dot_grid_gradient_3d(x0, y0, z0, x, y, z);
+        let n100 = self.dot_grid_gradient_3d(x1, y0, z0, x, y, z);
+        let n010 = self.dot_grid_gradient_3d(x0, y1, z0, x, y, z);
+        let n110 = self.dot_grid_gradient_3d(x1, y1, z0, x, y, z);
+        let n001 = self.dot_grid_gradient_3d(x0, y0, z1, x, y, z);
+        let n101 = self.dot_grid_gradient_3d(x1, y0, z1, x, y, z);
+        let n011 = self.dot_grid_gradient_3d(x0, y1, z1, x, y, z);
+        let n111 = self.dot_grid_gradient_3d(x1, y1, z1, x, y, z);
+
+        let ix0 = self.lerp(n000, n100, xs);
+        let ix1 = self.lerp(n010, n110, xs);
+        let iy0 = self.lerp(ix0, ix1, ys);
+
+        let ix0 = self.lerp(n001, n101, xs);
+        let ix1 = self.lerp(n011, n111, xs);
+        let iy1 = self.lerp(ix0, ix1, ys);
+
+        self.lerp(iy0, iy1, zs)
+    }
+
+    /// 计算网格梯度点积（2D）
+    fn dot_grid_gradient_2d(&self, ix: i32, iy: i32, x: f32, y: f32) -> f32 {
+        let gradient = self.random_gradient_2d(ix, iy);
+        let dx = x - ix as f32;
+        let dy = y - iy as f32;
+        dx * gradient.x + dy * gradient.y
+    }
+
+    /// 计算网格梯度点积（3D）
+    fn dot_grid_gradient_3d(&self, ix: i32, iy: i32, iz: i32, x: f32, y: f32, z: f32) -> f32 {
+        let gradient = self.random_gradient_3d(ix, iy, iz);
+        let dx = x - ix as f32;
+        let dy = y - iy as f32;
+        let dz = z - iz as f32;
+        dx * gradient.x + dy * gradient.y + dz * gradient.z
+    }
+
+    /// 随机梯度向量（2D）
+    fn random_gradient_2d(&self, x: i32, y: i32) -> Vec2 {
+        let hash = self.hash_2d(x, y) % 4;
+        match hash {
+            0 => Vec2::new(1.0, 0.0),
+            1 => Vec2::new(-1.0, 0.0),
+            2 => Vec2::new(0.0, 1.0),
+            _ => Vec2::new(0.0, -1.0),
+        }
+    }
+
+    /// 随机梯度向量（3D）
+    fn random_gradient_3d(&self, x: i32, y: i32, z: i32) -> Vec3 {
+        let hash = self.hash_3d(x, y, z) % 12;
+        match hash {
+            0 => Vec3::new(1.0, 1.0, 0.0),
+            1 => Vec3::new(-1.0, 1.0, 0.0),
+            2 => Vec3::new(1.0, -1.0, 0.0),
+            3 => Vec3::new(-1.0, -1.0, 0.0),
+            4 => Vec3::new(1.0, 0.0, 1.0),
+            5 => Vec3::new(-1.0, 0.0, 1.0),
+            6 => Vec3::new(1.0, 0.0, -1.0),
+            7 => Vec3::new(-1.0, 0.0, -1.0),
+            8 => Vec3::new(0.0, 1.0, 1.0),
+            9 => Vec3::new(0.0, -1.0, 1.0),
+            10 => Vec3::new(0.0, 1.0, -1.0),
+            _ => Vec3::new(0.0, -1.0, -1.0),
+        }
+    }
+
+    /// 哈希函数（2D）
+    fn hash_2d(&self, x: i32, y: i32) -> u32 {
+        let mut hash = self.seed;
+        hash ^= x as u32;
+        hash = hash.wrapping_mul(73856093);
+        hash ^= y as u32;
+        hash = hash.wrapping_mul(19349663);
+        hash ^= hash >> 16;
+        hash = hash.wrapping_mul(73856093);
+        hash ^= hash >> 16;
+        hash
+    }
+
+    /// 哈希函数（3D）
+    fn hash_3d(&self, x: i32, y: i32, z: i32) -> u32 {
+        let mut hash = self.seed;
+        hash ^= x as u32;
+        hash = hash.wrapping_mul(73856093);
+        hash ^= y as u32;
+        hash = hash.wrapping_mul(19349663);
+        hash ^= z as u32;
+        hash = hash.wrapping_mul(83492791);
+        hash ^= hash >> 16;
+        hash = hash.wrapping_mul(73856093);
+        hash ^= hash >> 16;
+        hash
+    }
+
+    /// 插值函数
+    fn interpolate(&self, t: f32) -> f32 {
+        // 使用平滑插值函数（smoothstep）
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// 线性插值
+    fn lerp(&self, a: f32, b: f32, t: f32) -> f32 {
+        a + t * (b - a)
+    }
+}
+
+impl PerlinNoise {
+    /// 创建新的Perlin噪声生成器
+    pub fn new(seed: u32) -> Self {
+        let mut permutation = (0..256).collect::<Vec<_>>();
+        // 使用种子打乱置换表
+        use rand::SeedableRng;
+        use rand::seq::SliceRandom;
+        let mut rng = rand::rngs::StdRng::seed_from_u64(seed as u64);
+
+        permutation.shuffle(&mut rng);
+
+        // 复制一份以避免索引越界
+        let mut full_permutation = permutation.clone();
+        full_permutation.extend_from_slice(&permutation);
+
+        // 生成梯度向量
+        let gradients = generate_gradients();
+
+        Self {
+            permutation: full_permutation,
+            gradients,
+        }
+    }
+
+    /// 生成噪声值
+    pub fn noise_2d(&self, x: f32, y: f32) -> f32 {
+        let x0 = x.floor() as i32;
+        let y0 = y.floor() as i32;
+        let x1 = x0 + 1;
+        let y1 = y0 + 1;
+
+        let xs = self.fade(x - x0 as f32);
+        let ys = self.fade(y - y0 as f32);
+
+        let n0 = self.dot_grid_gradient(x0, y0, x, y);
+        let n1 = self.dot_grid_gradient(x1, y0, x, y);
+        let ix0 = self.lerp(n0, n1, xs);
+
+        let n0 = self.dot_grid_gradient(x0, y1, x, y);
+        let n1 = self.dot_grid_gradient(x1, y1, x, y);
+        let ix1 = self.lerp(n0, n1, xs);
+
+        self.lerp(ix0, ix1, ys)
+    }
+
+    /// 渐隐函数
+    fn fade(&self, t: f32) -> f32 {
+        t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+    }
+
+    /// 计算网格梯度点积
+    fn dot_grid_gradient(&self, ix: i32, iy: i32, x: f32, y: f32) -> f32 {
+        let gradient_index = self.permutation[(ix + self.permutation[iy as usize % 256]) as usize % 256];
+        let gradient = &self.gradients[gradient_index % self.gradients.len()];
+
+        let dx = x - ix as f32;
+        let dy = y - iy as f32;
+
+        dx * gradient.x + dy * gradient.y
+    }
+}
+
+impl SimplexNoise {
+    /// 创建新的Simplex噪声生成器
+    pub fn new(seed: u32) -> Self {
+        let mut permutation = (0..256).collect::<Vec<_>>();
+        use rand::SeedableRng;
+        use rand::seq::SliceRandom;
+        let mut rng = rand::rngs::StdRng::seed_from_u64(seed as u64);
+        permutation.shuffle(&mut rng);
+
+        let mut full_permutation = permutation.clone();
+        full_permutation.extend_from_slice(&permutation);
+
+        Self {
+            permutation: full_permutation,
+        }
+    }
+
+    /// 生成2D Simplex噪声
+    pub fn noise_2d(&self, x: f32, y: f32) -> f32 {
+        // Simplex噪声实现（简化版）
+        // 这里使用Perlin噪声作为近似
+        self.perlin_approximation(x, y)
+    }
+
+    /// Perlin近似实现
+    fn perlin_approximation(&self, x: f32, y: f32) -> f32 {
+        let x0 = x.floor() as i32;
+        let y0 = y.floor() as i32;
+        let xi = (x0 as u8 % 256) as usize;
+        let yi = (y0 as u8 % 256) as usize;
+
+        let xf = x - x0 as f32;
+        let yf = y - y0 as f32;
+
+        let u = xf * xf * (3.0 - 2.0 * xf);
+        let v = yf * yf * (3.0 - 2.0 * yf);
+
+        let x1 = self.permutation[xi] as f32 / 255.0;
+        let x2 = self.permutation[xi + 1] as f32 / 255.0;
+        let y1 = self.permutation[yi] as f32 / 255.0;
+        let y2 = self.permutation[yi + 1] as f32 / 255.0;
+
+        let n1 = self.grad(self.permutation[xi + self.permutation[yi % 256]], xf, yf);
+        let n2 = self.grad(self.permutation[xi + 1 + self.permutation[yi % 256]], xf - 1.0, yf);
+        let n3 = self.grad(self.permutation[xi + self.permutation[(yi + 1) % 256]], xf, yf - 1.0);
+        let n4 = self.grad(self.permutation[xi + 1 + self.permutation[(yi + 1) % 256]], xf - 1.0, yf - 1.0);
+
+        let x1_interp = self.lerp(n1, n2, u);
+        let x2_interp = self.lerp(n3, n4, u);
+
+        self.lerp(x1_interp, x2_interp, v) * 0.5 + 0.5
+    }
+
+    /// 梯度函数
+    fn grad(&self, hash: usize, x: f32, y: f32) -> f32 {
+        let h = hash & 3;
+        let u = if h < 2 { x } else { y };
+        let v = if h < 2 { y } else { x };
+        (if h & 1 == 0 { u } else { -u }) + (if h & 2 == 0 { v } else { -v })
+    }
+
+    /// 线性插值
+    fn lerp(&self, a: f32, b: f32, t: f32) -> f32 {
+        a + t * (b - a)
+    }
+}
+
+impl Pathfinding {
+    /// 创建新的路径查找器
+    pub fn new(heuristic: HeuristicType) -> Self {
+        Self { heuristic }
+    }
+
+    /// A*路径查找
+    pub fn find_path_a_star(&self, start: Vec2, goal: Vec2, grid: &Vec<Vec<bool>>, allow_diagonal: bool) -> PathResult {
+        let mut open_set = BinaryHeap::new();
+        let mut closed_set = HashSet::new();
+        let mut came_from = HashMap::new();
+        let mut g_score = HashMap::new();
+        let mut f_score = HashMap::new();
+
+        let start_key = self.position_to_key(start);
+        let goal_key = self.position_to_key(goal);
+
+        open_set.push(PathNode {
+            position: start,
+            g_cost: 0.0,
+            h_cost: self.heuristic_cost(start, goal),
+            f_cost: self.heuristic_cost(start, goal),
+            parent: None,
+        });
+
+        g_score.insert(start_key, 0.0);
+        f_score.insert(start_key, self.heuristic_cost(start, goal));
+
+        let mut nodes_searched = 0;
+
+        while let Some(current) = open_set.pop() {
+            nodes_searched += 1;
+
+            if self.position_to_key(current.position) == goal_key {
+                return self.reconstruct_path(came_from, current, nodes_searched);
+            }
+
+            closed_set.insert(self.position_to_key(current.position));
+
+            for neighbor in self.get_neighbors(current.position, grid, allow_diagonal) {
+                let neighbor_key = self.position_to_key(neighbor);
+
+                if closed_set.contains(&neighbor_key) {
+                    continue;
+                }
+
+                let tentative_g_score = current.g_cost + self.distance(current.position, neighbor);
+
+                if !g_score.contains_key(&neighbor_key) || tentative_g_score < *g_score.get(&neighbor_key).unwrap() {
+                    came_from.insert(neighbor_key, current.position);
+                    g_score.insert(neighbor_key, tentative_g_score);
+
+                    let h_cost = self.heuristic_cost(neighbor, goal);
+                    let f_cost = tentative_g_score + h_cost;
+
+                    f_score.insert(neighbor_key, f_cost);
+
+                    let neighbor_node = PathNode {
+                        position: neighbor,
+                        g_cost: tentative_g_score,
+                        h_cost,
+                        f_cost,
+                        parent: Some(came_from.len()),
+                    };
+
+                    open_set.push(neighbor_node);
+                }
+            }
+        }
+
+        PathResult {
+            points: Vec::new(),
+            length: 0.0,
+            found: false,
+            nodes_searched,
+        }
+    }
+
+    /// 获取邻居节点
+    fn get_neighbors(&self, position: Vec2, grid: &Vec<Vec<bool>>, allow_diagonal: bool) -> Vec<Vec2> {
+        let mut neighbors = Vec::new();
+        let x = position.x as i32;
+        let y = position.y as i32;
+
+        // 四个基本方向
+        let directions = [
+            (0, 1), (1, 0), (0, -1), (-1, 0),
+        ];
+
+        for (dx, dy) in directions {
+            let nx = x + dx;
+            let ny = y + dy;
+
+            if nx >= 0 && ny >= 0 && ny < grid.len() as i32 && nx < grid[0].len() as i32 {
+                if !grid[ny as usize][nx as usize] {
+                    neighbors.push(Vec2::new(nx as f32, ny as f32));
+                }
+            }
+        }
+
+        if allow_diagonal {
+            // 对角线方向
+            let diagonal_directions = [
+                (1, 1), (1, -1), (-1, 1), (-1, -1),
+            ];
+
+            for (dx, dy) in diagonal_directions {
+                let nx = x + dx;
+                let ny = y + dy;
+
+                if nx >= 0 && ny >= 0 && ny < grid.len() as i32 && nx < grid[0].len() as i32 {
+                    if !grid[ny as usize][nx as usize] {
+                        neighbors.push(Vec2::new(nx as f32, ny as f32));
+                    }
+                }
+            }
+        }
+
+        neighbors
+    }
+
+    /// 计算启发成本
+    fn heuristic_cost(&self, from: Vec2, to: Vec2) -> f32 {
+        match self.heuristic {
+            HeuristicType::Manhattan => self.manhattan_distance(from, to),
+            HeuristicType::Euclidean => self.euclidean_distance(from, to),
+            HeuristicType::Chebyshev => self.chebyshev_distance(from, to),
+            HeuristicType::Diagonal => self.diagonal_distance(from, to),
+        }
+    }
+
+    /// 曼哈顿距离
+    fn manhattan_distance(&self, from: Vec2, to: Vec2) -> f32 {
+        (from.x - to.x).abs() + (from.y - to.y).abs()
+    }
+
+    /// 欧几里得距离
+    fn euclidean_distance(&self, from: Vec2, to: Vec2) -> f32 {
+        from.distance(to)
+    }
+
+    /// 切比雪夫距离
+    fn chebyshev_distance(&self, from: Vec2, to: Vec2) -> f32 {
+        (from.x - to.x).abs().max((from.y - to.y).abs())
+    }
+
+    /// 对角距离
+    fn diagonal_distance(&self, from: Vec2, to: Vec2) -> f32 {
+        let dx = (from.x - to.x).abs();
+        let dy = (from.y - to.y).abs();
+        let min_d = dx.min(dy);
+        let max_d = dx.max(dy);
+        min_d * std::f32::consts::SQRT_2 + (max_d - min_d)
+    }
+
+    /// 计算两点距离
+    fn distance(&self, from: Vec2, to: Vec2) -> f32 {
+        from.distance(to)
+    }
+
+    /// 位置转键值
+    fn position_to_key(&self, position: Vec2) -> (i32, i32) {
+        (position.x as i32, position.y as i32)
+    }
+
+    /// 重建路径
+    fn reconstruct_path(&self, came_from: HashMap<(i32, i32), Vec2>, mut current: PathNode, nodes_searched: usize) -> PathResult {
+        let mut path = Vec::new();
+        let mut length = 0.0;
+
+        while let Some(parent_pos) = came_from.get(&self.position_to_key(current.position)) {
+            path.push(current.position);
+            length += current.position.distance(*parent_pos);
+            current.position = *parent_pos;
+        }
+
+        path.push(current.position);
+        path.reverse();
+
+        PathResult {
+            points: path,
+            length,
+            found: true,
+            nodes_searched,
+        }
+    }
+}
+
+impl GeometryAlgorithms {
     /// 计算点到线段的距离
     pub fn point_to_line_distance(point: Vec2, line_start: Vec2, line_end: Vec2) -> f32 {
         let line_vec = line_end - line_start;
         let point_vec = point - line_start;
 
-        let line_len = line_vec.length();
-        if line_len < EPSILON {
+        let line_length = line_vec.length();
+        if line_length == 0.0 {
             return point_vec.length();
         }
 
-        let proj = point_vec.dot(line_vec) / line_len;
-        let clamped_proj = proj.clamp(0.0, line_len);
+        let proj_length = point_vec.dot(line_vec) / line_length;
+        let proj_length = proj_length.clamp(0.0, line_length);
 
-        let closest_point = line_start + line_vec * (clamped_proj / line_len);
-        (point - closest_point).length()
+        let closest_point = line_start + line_vec * (proj_length / line_length);
+        point.distance(closest_point)
     }
 
-    /// 计算点到三角形的距离
-    pub fn point_to_triangle_distance(point: Vec3, triangle: [Vec3; 3]) -> f32 {
-        // 这里应该实现完整的点到三角形距离计算
-        // 暂时返回到第一个顶点的距离作为占位符
-        (point - triangle[0]).length()
-    }
-
-    /// 计算两个球体的碰撞检测
-    pub fn sphere_collision(center1: Vec3, radius1: f32, center2: Vec3, radius2: f32) -> bool {
-        let distance = (center1 - center2).length();
-        distance <= radius1 + radius2
-    }
-
-    /// 计算球体和平面的碰撞检测
-    pub fn sphere_plane_collision(sphere_center: Vec3, sphere_radius: f32, plane_normal: Vec3, plane_distance: f32) -> bool {
-        let distance = sphere_center.dot(plane_normal) - plane_distance;
-        distance.abs() <= sphere_radius
-    }
-
-    /// 计算AABB包围盒碰撞检测
-    pub fn aabb_collision(min1: Vec3, max1: Vec3, min2: Vec3, max2: Vec3) -> bool {
-        !(max1.x < min2.x || min1.x > max2.x ||
-          max1.y < min2.y || min1.y > max2.y ||
-          max1.z < min2.z || min1.z > max2.z)
-    }
-
-    /// 计算线段和三角形的相交测试
-    pub fn line_triangle_intersection(
-        line_start: Vec3,
-        line_end: Vec3,
-        triangle: [Vec3; 3],
-    ) -> Option<f32> {
-        // Möller-Trumbore三角形相交算法
-        let v0 = triangle[0];
-        let v1 = triangle[1];
-        let v2 = triangle[2];
-
-        let edge1 = v1 - v0;
-        let edge2 = v2 - v0;
-
-        let h = line_end - line_start;
-        let s = line_start - v0;
-
-        let a = edge1.dot(h);
-        if a.abs() < EPSILON {
-            return None; // 射线平行于三角形
+    /// 计算点到多边形的距离
+    pub fn point_to_polygon_distance(point: Vec2, polygon: &Polygon) -> f32 {
+        if polygon.vertices.is_empty() {
+            return f32::INFINITY;
         }
 
-        let f = 1.0 / a;
-        let u = f * s.dot(h);
-
-        if u < 0.0 || u > 1.0 {
-            return None;
-        }
-
-        let q = s.cross(h);
-        let v = f * edge2.dot(q);
-
-        if v < 0.0 || u + v > 1.0 {
-            return None;
-        }
-
-        let t = f * edge1.dot(q);
-
-        if t > EPSILON && t < 1.0 {
-            Some(t)
-        } else {
-            None
-        }
-    }
-
-    /// 计算凸包（Graham扫描算法）
-    pub fn convex_hull(points: &[Vec2]) -> Vec<Vec2> {
-        if points.len() < 3 {
-            return points.to_vec();
-        }
-
-        // 找到最低点
-        let mut min_y = points[0].y;
-        let mut min_index = 0;
-
-        for (i, point) in points.iter().enumerate() {
-            if point.y < min_y || (point.y == min_y && point.x < points[min_index].x) {
-                min_y = point.y;
-                min_index = i;
-            }
-        }
-
-        // 以最低点为基准排序
-        let mut sorted_points = points.to_vec();
-        sorted_points.swap(0, min_index);
-
-        let pivot = sorted_points[0];
-        sorted_points[1..].sort_by(|a, b| {
-            let angle_a = (a.y - pivot.y).atan2(a.x - pivot.x);
-            let angle_b = (b.y - pivot.y).atan2(b.x - pivot.x);
-            angle_a.partial_cmp(&angle_b).unwrap_or(std::cmp::Ordering::Equal)
-        });
-
-        // 构建凸包
-        let mut hull = vec![sorted_points[0], sorted_points[1]];
-
-        for i in 2..sorted_points.len() {
-            while hull.len() >= 2 {
-                let p1 = hull[hull.len() - 2];
-                let p2 = hull[hull.len() - 1];
-                let p3 = sorted_points[i];
-
-                if (p2 - p1).cross(p3 - p1) > 0.0 {
-                    break;
-                }
-                hull.pop();
-            }
-            hull.push(sorted_points[i]);
-        }
-
-        hull
-    }
-
-    /// 计算多边形面积
-    pub fn polygon_area(points: &[Vec2]) -> f32 {
-        if points.len() < 3 {
+        if Self::point_in_polygon(point, polygon) {
             return 0.0;
         }
 
-        let mut area = 0.0;
-        let n = points.len();
+        let mut min_distance = f32::INFINITY;
 
-        for i in 0..n {
-            let j = (i + 1) % n;
-            area += points[i].x * points[j].y;
-            area -= points[j].x * points[i].y;
+        for i in 0..polygon.vertices.len() {
+            let start = polygon.vertices[i];
+            let end = polygon.vertices[(i + 1) % polygon.vertices.len()];
+            let distance = Self::point_to_line_distance(point, start, end);
+            min_distance = min_distance.min(distance);
         }
 
-        area.abs() / 2.0
+        min_distance
     }
 
-    /// 检查点是否在多边形内（射线投射算法）
-    pub fn point_in_polygon(point: Vec2, polygon: &[Vec2]) -> bool {
-        if polygon.len() < 3 {
+    /// 判断点是否在多边形内（射线法）
+    pub fn point_in_polygon(point: Vec2, polygon: &Polygon) -> bool {
+        if polygon.vertices.len() < 3 {
             return false;
         }
 
         let mut inside = false;
-        let n = polygon.len();
+        let n = polygon.vertices.len();
 
         for i in 0..n {
-            let j = (i + 1) % n;
-            let pi = polygon[i];
-            let pj = polygon[j];
+            let p1 = polygon.vertices[i];
+            let p2 = polygon.vertices[(i + 1) % n];
 
-            if ((pi.y > point.y) != (pj.y > point.y)) &&
-               (point.x < (pj.x - pi.x) * (point.y - pi.y) / (pj.y - pi.y) + pi.x) {
-                inside = !inside;
+            if point.y > p1.y.min(p2.y) && point.y <= p1.y.max(p2.y) {
+                if point.x <= p1.x.max(p2.x) {
+                    let x_intersect = (point.y - p1.y) * (p2.x - p1.x) / (p2.y - p1.y) + p1.x;
+                    if p1.x == p2.x || point.x <= x_intersect {
+                        inside = !inside;
+                    }
+                }
             }
         }
 
         inside
     }
 
-    /// 计算两个向量的叉积
-    pub fn cross_product_2d(a: Vec2, b: Vec2) -> f32 {
-        a.x * b.y - a.y * b.x
-    }
-
-    /// 计算向量夹角
-    pub fn angle_between_vectors(a: Vec3, b: Vec3) -> f32 {
-        let dot = a.dot(b);
-        let len_a = a.length();
-        let len_b = b.length();
-
-        if len_a == 0.0 || len_b == 0.0 {
-            0.0
-        } else {
-            (dot / (len_a * len_b)).clamp(-1.0, 1.0).acos()
-        }
-    }
-
-    /// 计算三角形法线
-    pub fn triangle_normal(v0: Vec3, v1: Vec3, v2: Vec3) -> Vec3 {
-        let edge1 = v1 - v0;
-        let edge2 = v2 - v0;
-        edge1.cross(edge2).normalize()
-    }
-
-    /// 计算多边形法线
-    pub fn polygon_normal(vertices: &[Vec3]) -> Vec3 {
-        if vertices.len() < 3 {
-            return Vec3::zero();
+    /// 计算凸包（Graham扫描法）
+    pub fn convex_hull(points: &Vec<Vec2>) -> Vec<Vec2> {
+        if points.len() < 3 {
+            return points.clone();
         }
 
-        let mut normal = Vec3::zero();
-
-        for i in 0..vertices.len() {
-            let j = (i + 1) % vertices.len();
-            normal += (vertices[i] - vertices[0]).cross(vertices[j] - vertices[0]);
+        // 找到最左下角的点
+        let mut min_point = 0;
+        for i in 1..points.len() {
+            if points[i].y < points[min_point].y ||
+               (points[i].y == points[min_point].y && points[i].x < points[min_point].x) {
+                min_point = i;
+            }
         }
 
-        normal.normalize()
+        // 以最左下角的点为基准排序
+        let mut sorted_points = points.iter().enumerate().collect::<Vec<_>>();
+        sorted_points.sort_by(|a, b| {
+            let p0 = points[min_point];
+            let angle_a = (a.1.y - p0.y).atan2(a.1.x - p0.x);
+            let angle_b = (b.1.y - p0.y).atan2(b.1.x - p0.x);
+            angle_b.partial_cmp(&angle_a).unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        let mut hull = Vec::new();
+        hull.push(*sorted_points[0].1);
+        hull.push(*sorted_points[1].1);
+
+        for i in 2..sorted_points.len() {
+            let point = *sorted_points[i].1;
+
+            while hull.len() >= 2 {
+                let p1 = hull[hull.len() - 2];
+                let p2 = hull[hull.len() - 1];
+
+                if Self::cross_product(p1, p2, point) > 0.0 {
+                    break;
+                }
+
+                hull.pop();
+            }
+
+            hull.push(point);
+        }
+
+        hull
+    }
+
+    /// 计算叉积
+    fn cross_product(p1: Vec2, p2: Vec2, p3: Vec2) -> f32 {
+        (p2.x - p1.x) * (p3.y - p1.y) - (p2.y - p1.y) * (p3.x - p1.x)
+    }
+
+    /// 计算多边形面积
+    pub fn polygon_area(polygon: &Polygon) -> f32 {
+        if polygon.vertices.len() < 3 {
+            return 0.0;
+        }
+
+        let mut area = 0.0;
+        let n = polygon.vertices.len();
+
+        for i in 0..n {
+            let j = (i + 1) % n;
+            area += polygon.vertices[i].x * polygon.vertices[j].y;
+            area -= polygon.vertices[j].x * polygon.vertices[i].y;
+        }
+
+        area.abs() / 2.0
+    }
+
+    /// 计算三角形面积
+    pub fn triangle_area(triangle: &Triangle) -> f32 {
+        let [p1, p2, p3] = triangle.vertices;
+        ((p2 - p1).perp_dot(p3 - p1)) / 2.0
+    }
+
+    /// 计算包围盒
+    pub fn bounding_box(points: &[Vec2]) -> BoundingBox {
+        if points.is_empty() {
+            return BoundingBox {
+                min: Vec2::ZERO,
+                max: Vec2::ZERO,
+            };
+        }
+
+        let mut min = points[0];
+        let mut max = points[0];
+
+        for point in points.iter().skip(1) {
+            min = min.min(*point);
+            max = max.max(*point);
+        }
+
+        BoundingBox { min, max }
+    }
+
+    /// 检查圆形和矩形的碰撞
+    pub fn circle_rect_collision(circle: &Circle, rect_min: Vec2, rect_max: Vec2) -> bool {
+        let closest_x = circle.center.x.clamp(rect_min.x, rect_max.x);
+        let closest_y = circle.center.y.clamp(rect_min.y, rect_max.y);
+
+        let distance_squared = (circle.center.x - closest_x).powi(2) + (circle.center.y - closest_y).powi(2);
+        distance_squared < circle.radius.powi(2)
+    }
+
+    /// 检查两个圆形的碰撞
+    pub fn circle_circle_collision(circle1: &Circle, circle2: &Circle) -> bool {
+        let distance = circle1.center.distance(circle2.center);
+        distance < circle1.radius + circle2.radius
+    }
+
+    /// 检查两个矩形的碰撞（AABB）
+    pub fn rect_rect_collision(min1: Vec2, max1: Vec2, min2: Vec2, max2: Vec2) -> bool {
+        !(max1.x < min2.x || max2.x < min1.x || max1.y < min2.y || max2.y < min1.y)
     }
 }
 
-/// 插值算法
-pub mod interpolation {
-    use super::*;
-
+impl InterpolationAlgorithms {
     /// 线性插值
     pub fn lerp<T>(a: T, b: T, t: f32) -> T
     where
-        T: std::ops::Sub<Output = T> + std::ops::Mul<f32, Output = T> + std::ops::Add<Output = T> + Copy,
+        T: std::ops::Mul<f32, Output = T> + std::ops::Add<T, Output = T>,
     {
         a + (b - a) * t.clamp(0.0, 1.0)
     }
 
     /// 双线性插值
-    pub fn bilinear_lerp(a: f32, b: f32, c: f32, d: f32, tx: f32, ty: f32) -> f32 {
-        let top = lerp(a, b, tx);
-        let bottom = lerp(c, d, tx);
-        lerp(top, bottom, ty)
+    pub fn bilinear_interpolation(p00: f32, p10: f32, p01: f32, p11: f32, tx: f32, ty: f32) -> f32 {
+        let top = Self::lerp(p00, p10, tx);
+        let bottom = Self::lerp(p01, p11, tx);
+        Self::lerp(top, bottom, ty)
     }
 
     /// 三线性插值
-    pub fn trilinear_lerp(
-        a: f32, b: f32, c: f32, d: f32,
-        e: f32, f: f32, g: f32, h: f32,
-        tx: f32, ty: f32, tz: f32,
-    ) -> f32 {
-        let top_front = bilinear_lerp(a, b, c, d, tx, ty);
-        let bottom_front = bilinear_lerp(e, f, g, h, tx, ty);
-        lerp(top_front, bottom_front, tz)
-    }
-
-    /// 球面线性插值（四元数）
-    pub fn slerp(q1: Quat, q2: Quat, t: f32) -> Quat {
-        let t = t.clamp(0.0, 1.0);
-
-        let dot = q1.dot(q2);
-
-        // 处理负角度
-        let (q1, q2) = if dot < 0.0 {
-            (-q1, q2)
-        } else {
-            (q1, q2)
-        };
-
-        let dot = dot.clamp(-1.0, 1.0);
-        let theta = dot.acos();
-
-        if theta.abs() < EPSILON {
-            return q1;
-        }
-
-        let sin_theta = theta.sin();
-        let scale1 = ((1.0 - t) * theta).sin() / sin_theta;
-        let scale2 = (t * theta).sin() / sin_theta;
-
-        q1 * scale1 + q2 * scale2
+    pub fn trilinear_interpolation(p000: f32, p100: f32, p010: f32, p110: f32,
+                                  p001: f32, p101: f32, p011: f32, p111: f32,
+                                  tx: f32, ty: f32, tz: f32) -> f32 {
+        let top_front = Self::bilinear_interpolation(p000, p100, p010, p110, tx, ty);
+        let bottom_front = Self::bilinear_interpolation(p001, p101, p011, p111, tx, ty);
+        Self::lerp(top_front, bottom_front, tz)
     }
 
     /// 贝塞尔曲线插值
-    pub fn bezier_curve(points: &[Vec2], t: f32) -> Vec2 {
-        let t = t.clamp(0.0, 1.0);
-        let n = points.len() - 1;
+    pub fn bezier_curve(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2, t: f32) -> Vec2 {
+        let u = 1.0 - t;
+        let u2 = u * u;
+        let u3 = u2 * u;
+        let t2 = t * t;
+        let t3 = t2 * t;
 
-        let mut result = Vec2::zero();
-
-        for (i, point) in points.iter().enumerate() {
-            let coefficient = binomial_coefficient(n, i) as f32 * t.powi(i as i32) * (1.0 - t).powi((n - i) as i32);
-            result += *point * coefficient;
-        }
-
-        result
+        p0 * u3 + p1 * 3.0 * u2 * t + p2 * 3.0 * u * t2 + p3 * t3
     }
 
     /// 埃尔米特插值
     pub fn hermite_interpolation(p0: Vec2, p1: Vec2, t0: Vec2, t1: Vec2, t: f32) -> Vec2 {
-        let t = t.clamp(0.0, 1.0);
         let t2 = t * t;
         let t3 = t2 * t;
 
@@ -966,127 +879,88 @@ pub mod interpolation {
         let h01 = -2.0 * t3 + 3.0 * t2;
         let h11 = t3 - t2;
 
-        p0 * h00 + t0 * h10 + p1 * h01 + t1 * h11
+        p0 * h00 + p1 * h01 + t0 * h10 + t1 * h11
     }
 
-    /// 计算二项式系数
-    fn binomial_coefficient(n: usize, k: usize) -> usize {
-        if k > n {
-            0
-        } else {
-            (1..=k).fold(1, |acc, i| acc * (n - k + i) / i)
+    /// 缓动函数插值
+    pub fn ease_in_out(t: f32, easing_type: crate::blueprint::EasingType) -> f32 {
+        match easing_type {
+            crate::blueprint::EasingType::Linear => t,
+            crate::blueprint::EasingType::Quadratic => t * t,
+            crate::blueprint::EasingType::Cubic => t * t * t,
+            crate::blueprint::EasingType::Sine => 1.0 - (t * std::f32::consts::PI / 2.0).cos(),
+            crate::blueprint::EasingType::Exponential => {
+                if t == 0.0 {
+                    0.0
+                } else {
+                    2.0_f32.powf(10.0 * (t - 1.0))
+                }
+            }
+            _ => t, // 默认线性
         }
     }
 }
 
-/// 数学常数
-pub mod constants {
-    /// 圆周率
-    pub const PI: f32 = std::f32::consts::PI;
-    /// 2倍圆周率
-    pub const TAU: f32 = std::f32::consts::PI * 2.0;
-    /// 半圆周率
-    pub const HALF_PI: f32 = std::f32::consts::PI * 0.5;
-    /// 四分之一圆周率
-    pub const QUARTER_PI: f32 = std::f32::consts::PI * 0.25;
-    /// 自然对数的底
-    pub const E: f32 = std::f32::consts::E;
-    /// 平方根2
-    pub const SQRT_2: f32 = std::f32::consts::SQRT_2;
-    /// 平方根3
-    pub const SQRT_3: f32 = 1.73205080757;
-    /// 黄金分割比
-    pub const GOLDEN_RATIO: f32 = 1.61803398875;
+impl RandomAlgorithms {
+    /// 生成高质量伪随机数
+    pub fn random_float(&self, seed: &mut u32) -> f32 {
+        *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (*seed as f32) / (u32::MAX as f32)
+    }
+
+    /// 生成正态分布随机数（Box-Muller变换）
+    pub fn random_normal(&self, seed: &mut u32, mean: f32, std_dev: f32) -> f32 {
+        let u1 = self.random_float(seed);
+        let u2 = self.random_float(seed);
+
+        let z0 = (-2.0 * u1.ln()).sqrt() * (2.0 * std::f32::consts::PI * u2).cos();
+        mean + std_dev * z0
+    }
+
+    /// 生成泊松分布随机数
+    pub fn random_poisson(&self, seed: &mut u32, lambda: f32) -> u32 {
+        let mut k = 0;
+        let mut p = 1.0;
+        let l = (-lambda).exp();
+
+        loop {
+            k += 1;
+            p *= self.random_float(seed);
+            if p <= l {
+                break;
+            }
+        }
+
+        k - 1
+    }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// 生成梯度向量表
+fn generate_gradients() -> Vec<Vec3> {
+    vec![
+        Vec3::new(1.0, 1.0, 0.0),
+        Vec3::new(-1.0, 1.0, 0.0),
+        Vec3::new(1.0, -1.0, 0.0),
+        Vec3::new(-1.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 1.0),
+        Vec3::new(-1.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, -1.0),
+        Vec3::new(-1.0, 0.0, -1.0),
+        Vec3::new(0.0, 1.0, 1.0),
+        Vec3::new(0.0, -1.0, 1.0),
+        Vec3::new(0.0, 1.0, -1.0),
+        Vec3::new(0.0, -1.0, -1.0),
+    ]
+}
 
-    #[test]
-    fn test_random_generation() {
-        let mut random = random::Random::new(12345);
-
-        let f32_val = random.next_f32();
-        assert!(f32_val >= 0.0 && f32_val <= 1.0);
-
-        let range_val = random.range_f32(-1.0, 1.0);
-        assert!(range_val >= -1.0 && range_val <= 1.0);
-
-        let vec2 = random.random_vec2();
-        assert!(vec2.length() <= std::f32::consts::SQRT_2);
+impl Default for NoiseGenerator {
+    fn default() -> Self {
+        Self::new(0)
     }
+}
 
-    #[test]
-    fn test_perlin_noise() {
-        let noise = noise::PerlinNoise::new(12345);
-
-        let n1 = noise.noise1d(0.5);
-        assert!(n1 >= -1.0 && n1 <= 1.0);
-
-        let n2 = noise.noise2d(0.5, 0.5);
-        assert!(n2 >= -1.0 && n2 <= 1.0);
-
-        let n3 = noise.noise3d(0.5, 0.5, 0.5);
-        assert!(n3 >= -1.0 && n3 <= 1.0);
-    }
-
-    #[test]
-    fn test_a_star_pathfinding() {
-        let mut astar = pathfinding::AStar::new();
-
-        // 创建简单的可行走性函数（所有点都可行走）
-        let is_walkable = |_: (usize, usize)| true;
-
-        let start = (0, 0);
-        let goal = (5, 5);
-
-        let path = astar.find_path(start, goal, is_walkable, pathfinding::manhattan_heuristic);
-
-        assert!(path.is_some());
-        let path = path.unwrap();
-        assert!(!path.is_empty());
-        assert_eq!(path[0], start);
-        assert_eq!(path[path.len() - 1], goal);
-    }
-
-    #[test]
-    fn test_geometry_calculations() {
-        let point = Vec2::new(0.0, 1.0);
-        let line_start = Vec2::new(0.0, 0.0);
-        let line_end = Vec2::new(2.0, 0.0);
-
-        let distance = geometry::point_to_line_distance(point, line_start, line_end);
-        assert!(distance > 0.0);
-
-        let sphere1 = (Vec3::new(0.0, 0.0, 0.0), 1.0);
-        let sphere2 = (Vec3::new(2.0, 0.0, 0.0), 1.0);
-
-        assert!(geometry::sphere_collision(sphere1.0, sphere1.1, sphere2.0, sphere2.1));
-    }
-
-    #[test]
-    fn test_interpolation() {
-        let a = Vec2::new(0.0, 0.0);
-        let b = Vec2::new(1.0, 1.0);
-
-        let result = interpolation::lerp(a, b, 0.5);
-        assert_eq!(result, Vec2::new(0.5, 0.5));
-
-        let bilinear = interpolation::bilinear_lerp(0.0, 1.0, 2.0, 3.0, 0.5, 0.5);
-        assert_eq!(bilinear, 1.5);
-    }
-
-    #[test]
-    fn test_convex_hull() {
-        let points = vec![
-            Vec2::new(0.0, 0.0),
-            Vec2::new(1.0, 0.0),
-            Vec2::new(0.0, 1.0),
-            Vec2::new(0.5, 0.5),
-        ];
-
-        let hull = geometry::convex_hull(&points);
-        assert!(hull.len() <= points.len());
+impl Default for Pathfinding {
+    fn default() -> Self {
+        Self::new(HeuristicType::Euclidean)
     }
 }

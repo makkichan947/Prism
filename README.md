@@ -126,7 +126,7 @@ rustup target add wasm32-unknown-unknown  # WebAssembly支持
 
 ```bash
 # 克隆项目
-git clone https://github.com/your-org/prism-engine.git
+git clone https://github.com/yakumakki947/prism-engine.git
 cd prism-engine
 
 # 构建库和示例
